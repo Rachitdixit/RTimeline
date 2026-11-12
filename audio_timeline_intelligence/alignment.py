@@ -46,7 +46,7 @@ def advance_ctc(logits, labels, skip, scores, trace=None):
 
 def forced_path(logits, target, blank, progress=None):
     """Return the CTC state at each frame and normalized emission probabilities."""
-    if len(target) + sum(a == b for a, b in zip(target, target[1:])) > len(logits):
+    if minimum_ctc_frames(target) > len(logits):
         raise ValueError("The narration is too short for this script.")
     labels = np.full(2 * len(target) + 1, blank, dtype=np.int32)
     labels[1::2] = target
@@ -197,6 +197,10 @@ def excerpt_distances(script, spoken, free_prefix):
     return previous
 
 
+class AmbiguousExcerptError(ValueError):
+    pass
+
+
 def match_script_excerpt(story, spoken):
     matches = list(SCRIPT_WORD.finditer(story))
     if len(spoken) < 4 or len(matches) < 4:
@@ -217,7 +221,7 @@ def match_script_excerpt(story, spoken):
     alternative = min(int(distances[:first + 1].min()),
                       int(excerpt_distances(script[end:], heard, free_prefix=True).min()))
     if alternative - errors <= max(1, len(heard) // 20):
-        raise ValueError("The clip matches more than one passage. Use a longer clip or a more specific script excerpt.")
+        raise AmbiguousExcerptError("The clip matches more than one passage. Use a longer clip or a more specific script excerpt.")
     first, end = owners[first], owners[end - 1] + 1
     start_char = matches[first].start()
     end_char = matches[end].start() if end < len(matches) else len(story)
@@ -226,23 +230,11 @@ def match_script_excerpt(story, spoken):
     )
 
 
-def analyze(document, audio, vocabulary, minimum, major, long, confidence, progress, load_logits,
-            match_excerpt=False):
-    if len(audio) < SAMPLE_RATE // 4 or np.max(np.abs(audio)) < 1e-5:
-        raise ValueError("Choose narration with audible speech.")
-    issues = script_issues(document["story"])
-    if issues:
-        raise ValueError(f"{len(issues)} unsupported script word(s). Spell them as spoken.\n{script_issue_report(issues)}")
-    story, removed_references = remove_script_references(document["story"])
-    document = dict(document, storyboard=[
-        dict(entry, narration=remove_script_references(entry["narration"])[0]) for entry in document["storyboard"]
-    ])
-    spoken = logits = excerpt = None
-    if match_excerpt:
-        logits = load_logits()
-        progress("Finding the trimmed audio in the full script")
-        spoken = estimate_speech(logits, vocabulary)
-        story, excerpt = match_script_excerpt(story, spoken)
+def minimum_ctc_frames(target):
+    return len(target) + sum(a == b for a, b in zip(target, target[1:]))
+
+
+def alignment_target(story, vocabulary):
     script = sentences(story)
     target = []
     spans = []
@@ -261,8 +253,45 @@ def analyze(document, audio, vocabulary, minimum, major, long, confidence, progr
             spans.append((original, normalized, sentence_id, start, len(target)))
     if not target:
         raise ValueError("The story has no alignable script words.")
-    if logits is None:
-        logits = load_logits()
+    return target, spans, sentence_rows
+
+
+def analyze(document, audio, vocabulary, minimum, major, long, confidence, progress, load_logits,
+            match_excerpt=False, auto_excerpt=True):
+    if len(audio) < SAMPLE_RATE // 4 or np.max(np.abs(audio)) < 1e-5:
+        raise ValueError("Choose narration with audible speech.")
+    issues = script_issues(document["story"])
+    if issues:
+        raise ValueError(f"{len(issues)} unsupported script word(s). Spell them as spoken.\n{script_issue_report(issues)}")
+    story, removed_references = remove_script_references(document["story"])
+    document = dict(document, storyboard=[
+        dict(entry, narration=remove_script_references(entry["narration"])[0]) for entry in document["storyboard"]
+    ])
+    target, spans, sentence_rows = alignment_target(story, vocabulary)
+    logits = load_logits()
+    spoken = estimate_speech(logits, vocabulary)
+    excerpt = None
+    if match_excerpt or auto_excerpt:
+        too_short = minimum_ctc_frames(target) > len(logits)
+        expected = [part for part, _ in expanded_script([span[1] for span in spans])]
+        fewer_words = len(spoken) < len(expected)
+        exact_slice = fewer_words and len(spoken) >= 4 and (
+            " " + " ".join(spoken) + " " in " " + " ".join(expected) + " "
+        )
+        substantial_gap = len(spoken) >= 4 and len(spoken) <= 0.85 * len(expected)
+        if match_excerpt or too_short or exact_slice or substantial_gap:
+            progress("Checking whether the narration matches a passage of the full script")
+            try:
+                passage, candidate = match_script_excerpt(story, spoken)
+            except AmbiguousExcerptError:
+                raise
+            except ValueError:
+                if match_excerpt or too_short:
+                    raise
+            else:
+                if match_excerpt or candidate["first_word"] > 1 or candidate["last_word"] < len(spans):
+                    story, excerpt = passage, candidate
+                    target, spans, sentence_rows = alignment_target(story, vocabulary)
     progress("Matching the script to the narration")
     blank = vocabulary["<pad>"]
     path, probabilities = forced_path(logits, target, blank, progress)
@@ -278,8 +307,6 @@ def analyze(document, audio, vocabulary, minimum, major, long, confidence, progr
                           end_time=float((frames[-1] + 1) * FRAME_SECONDS),
                           confidence=score, sentence_id=sentence_id,
                           status="aligned" if score >= confidence else "needs_review"))
-    if spoken is None:
-        spoken = estimate_speech(logits, vocabulary)
     warnings = list(document["warnings"])
     if removed_references:
         warnings.append(f"Skipped {removed_references} URLs or asset IDs in the spoken script.")

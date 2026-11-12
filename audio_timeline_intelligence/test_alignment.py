@@ -3,7 +3,7 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -106,6 +106,33 @@ class AlignmentTests(unittest.TestCase):
         self.assertAlmostEqual(result["words"][0]["start_time"], 0.04)
         self.assertAlmostEqual(result["sentences"][1]["end_time"], 0.20)
         self.assertEqual(result["mismatches"], [])
+
+    def test_analyze_detects_trimmed_audio_without_a_setting(self):
+        story = "Before dawn we packed. We crossed the cold river. After sunset we rested."
+        excerpt = "WE CROSSED THE COLD RIVER"
+        vocabulary = {label: index for index, label in enumerate(
+            ["<pad>", "|", *"ABCDEFGHIJKLMNOPQRSTUVWXYZ"])}
+        document = {"story": story, "warnings": [], "storyboard": []}
+        for spoken, expected, silence in (
+            (excerpt, (5, 9), 0),
+            (excerpt, (5, 9), 80),
+            ("DAWN WE PACKED WE CROSSED THE COLD RIVER AFTER SUNSET WE RESTED", (2, 13), 0),
+            ("BEFORE DAWN WE PACKED WE CROSSED THE COLD RIVER AFTER SUNSET WE RESTED", None, 0),
+        ):
+            with self.subTest(spoken=spoken, silence=silence):
+                labels = [label for char in spoken.replace(" ", "|") for label in (vocabulary[char], 0)]
+                labels.extend([0] * silence)
+                logits = np.full((len(labels), len(vocabulary)), -10, dtype=np.float32)
+                logits[np.arange(len(labels)), labels] = 10
+                load_logits = Mock(return_value=logits)
+                result = analyze(document, np.ones(len(labels) * 320, dtype=np.float32),
+                                 vocabulary, 0.35, 1.2, 2.5, 0.3, lambda _: None, load_logits)
+                load_logits.assert_called_once()
+                self.assertEqual([word["normalized"] for word in result["words"]], spoken.split())
+                if expected:
+                    self.assertEqual((result["excerpt"]["first_word"], result["excerpt"]["last_word"]), expected)
+                else:
+                    self.assertIsNone(result["excerpt"])
 
     def test_ctc_repeated_characters_require_blank(self):
         logits = np.array([[0, 5], [5, 0], [0, 5]], dtype=np.float32)

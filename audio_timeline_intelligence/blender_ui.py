@@ -139,8 +139,6 @@ def project_data(settings):
 def checked_analysis(settings):
     project = project_data(settings)
     result = project["analysis"]
-    if bool(result.get("excerpt")) != settings.match_excerpt:
-        raise ValueError("Click Analyze Narration to apply the trimmed audio setting.")
     if result.get("engine_version") != ENGINE_VERSION:
         raise ValueError("Click Analyze Narration to update the script markers for commas and periods.")
     document = current_document(settings)
@@ -156,7 +154,7 @@ def request_settings(settings):
     if tuple(sorted(thresholds)) != thresholds:
         raise ValueError("Pause thresholds must increase from minimum to major to long.")
     return dict(zip(("minimum", "major", "long"), thresholds), confidence=settings.confidence,
-                match_excerpt=settings.match_excerpt)
+                auto_excerpt=True)
 
 
 def start_job(settings, command, kind, request=None):
@@ -311,10 +309,6 @@ class ATI_MarkerStyle(bpy.types.PropertyGroup):
 
 
 class ATI_Project(bpy.types.PropertyGroup):
-    match_excerpt: BoolProperty(
-        name="Match Trimmed Audio to Full Script",
-        description="Locate a separately exported audio excerpt before aligning only its matching script passage",
-    )
     analysis_mode: EnumProperty(
         name="Analysis mode",
         items=[
@@ -420,14 +414,12 @@ class ATI_OT_analyze_audio(bpy.types.Operator):
                 previous = project_data(settings)["analysis"]
                 if previous["engine_version"] != ENGINE_VERSION or previous["model_revision"] != MODEL_REVISION:
                     raise ValueError("Run full narration analysis to update results from an earlier engine version.")
-                if bool(previous.get("excerpt")) != settings.match_excerpt:
-                    raise ValueError("Click Analyze Narration to apply the trimmed audio setting.")
                 request["pause_refresh"] = previous
             elif not self.force and settings.sidecar:
                 try:
                     previous = project_data(settings)["analysis"]
                     if (previous["engine_version"], previous["model_revision"], previous["docx_sha256"],
-                            previous.get("document_signature"), {"match_excerpt": False, **previous["settings"]},
+                            previous.get("document_signature"), previous["settings"],
                             previous["audio_sha256"]) == (
                             ENGINE_VERSION, MODEL_REVISION, document["source_sha256"],
                             document_signature(document), params, fingerprint(audio)):
@@ -1335,7 +1327,6 @@ class ATI_PT_analysis(ATI_WorkflowPanel, bpy.types.Panel):
         options = layout.column()
         options.enabled = JOB is None
         options.row(align=True).prop(settings, "analysis_mode", expand=True)
-        options.prop(settings, "match_excerpt", text="Match Trimmed Audio")
 
         header, body = layout.panel("ATI_analysis_settings", default_closed=True)
         header.label(text="Settings & Diagnostics")

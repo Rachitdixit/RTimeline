@@ -227,9 +227,10 @@ def run_analysis(request_path, output_path):
                 or previous["docx_sha256"] != request["document"]["source_sha256"]):
             raise ValueError("The input files changed. Run full narration analysis.")
         progress("Refreshing pause detection")
-        settings = request["settings"]
+        settings = dict(previous["settings"], **{
+            name: request["settings"][name] for name in ("minimum", "major", "long")
+        })
         result = dict(previous, pauses=detect_pauses(audio, settings["minimum"], settings["major"], settings["long"]))
-        settings["confidence"] = previous["settings"]["confidence"]
     else:
         progress("Verifying local speech model")
         verify_models(models)
@@ -252,10 +253,11 @@ def run_analysis(request_path, output_path):
                          progress=progress, load_logits=load_logits)
         result["audio_cache_hit"] = cache_hit
         result["analysis_mode"] = mode
+        settings = request["settings"]
     result.update(schema_version=1, engine_version=ENGINE_VERSION, model_revision=MODEL_REVISION,
                   audio_sha256=audio_hash, docx_sha256=request["document"]["source_sha256"],
                   document_signature=document_signature(request["document"]),
-                  settings=request["settings"], analyzed_at=datetime.now(timezone.utc).isoformat())
+                  settings=settings, analyzed_at=datetime.now(timezone.utc).isoformat())
     write_json(output_path, result)
     progress("Analysis complete")
 
