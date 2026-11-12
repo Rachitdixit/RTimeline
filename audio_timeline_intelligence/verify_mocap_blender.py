@@ -1,11 +1,8 @@
 """Disposable Blender fixture. Set RCTRL_SOURCE to the RCTRL checkout."""
 
-import json
 import os
 import sys
 import tempfile
-import time
-from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +14,7 @@ addon_utils.enable("rctrl", default_set=True)
 addon_utils.enable("audio_timeline_intelligence", default_set=True)
 import rctrl
 from rctrl import kimodo, mocap
-from audio_timeline_intelligence import animation_intent, blender_ui as ui
+from audio_timeline_intelligence import blender_ui as ui
 from audio_timeline_intelligence.timeline import analysis_revision
 
 context = bpy.context
@@ -127,32 +124,16 @@ with tempfile.TemporaryDirectory(prefix="rtimeline-mocap-fixture-") as folder:
     project = dict(schema_version=1, project_id=project_id, analysis=analysis, corrections={})
     ui.write_json(root / "project.json", project)
 
-    provider_result = dict(disposition="search", action="walk", emotion=None, motion_terms=["walking"])
-    envelope = dict(stop_reason="end_turn", content=[dict(type="text", text=json.dumps(provider_result))])
-    with (patch.object(animation_intent, "build_opener") as opener,
-          patch.dict(os.environ, ANTHROPIC_API_KEY="fixture")):
-        opener.return_value.open.return_value = BytesIO(json.dumps(envelope).encode())
-        animation_intent.interpret(sentence["text"], animation_intent.DEFAULT_MODEL, root / "motion_intent")
-
     library = {"walking": dict(name="Walking", kind="BVH", path=str(source), member=str(source))}
     real_retarget = mocap.retarget_record
-    ui.preferences(context).claude_api_key = "fixture-preferences-key"
     with (patch.object(ui, "runtime_root", return_value=root),
-          patch.object(ui, "worker_python", return_value=Path(os.environ["FIXTURE_PYTHON"])),
           patch.object(ui, "checked_analysis", side_effect=lambda settings: (ui.project_data(settings), analysis)),
           patch.object(mocap, "_library", library),
           patch.object(mocap, "retarget_record", side_effect=lambda *_: make_action("Fixture retarget"))):
-        assert bpy.ops.ati.review_motion(character="Mara", rig_name=target.name, use_claude=True) == {"FINISHED"}
-        request = ui.read_json(Path(ui.JOB["directory"].name) / "request.json")
-        assert "fixture-preferences-key" not in json.dumps(request)
-        deadline = time.monotonic() + 15
-        while ui.JOB:
-            assert time.monotonic() < deadline, scene.ati.status
-            ui.poll_job()
-            time.sleep(0.05)
+        assert bpy.ops.ati.review_motion(character="Mara", rig_name=target.name, terms="walking") == {"FINISHED"}
         review = ui.MOTION_REVIEWS[scene.as_pointer()]
         candidate = review["candidates"][0]
-        assert review["intent"]["action"] == "walk" and review["cue"]["marker"]["frame"] == 70
+        assert review["intent"]["motion_terms"] == ["walking"] and review["cue"]["marker"]["frame"] == 70
         assert review["cue"]["original_sentence"] == sentence["text"]
         preserved()
 
@@ -214,4 +195,4 @@ with tempfile.TemporaryDirectory(prefix="rtimeline-mocap-fixture-") as folder:
         assert not mocap.place_sentence_clip(context, None, **place)
         assert len(anim.nla_tracks) == 2 and len(target.rctrl_layers) == 1
         preserved()
-print("PASS: Claude worker, candidate review, actual NLA placement, overlap guards, rollback, marker and artist preservation")
+print("PASS: Manual search, candidate review, actual NLA placement, overlap guards, rollback, marker and artist preservation")

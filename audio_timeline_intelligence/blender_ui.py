@@ -19,7 +19,6 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorPro
 
 from .timeline import (CATEGORIES, analysis_revision, apply_corrections, frame_at,
                        marker_plan, source_sentence, validate_timing)
-from .animation_intent import DEFAULT_MODEL
 from .script_text import script_issues, script_issue_report
 from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
@@ -160,7 +159,7 @@ def request_settings(settings):
                 match_excerpt=settings.match_excerpt)
 
 
-def start_job(settings, command, kind, request=None, *, environment=None):
+def start_job(settings, command, kind, request=None):
     global JOB
     if JOB:
         raise ValueError("An ATI task is already running.")
@@ -178,7 +177,7 @@ def start_job(settings, command, kind, request=None, *, environment=None):
             if request is not None and request.get("mode") == "ARTIST":
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
             process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                       creationflags=flags, env=environment)
+                                       creationflags=flags)
     except Exception:
         directory.cleanup()
         raise
@@ -266,14 +265,6 @@ def poll_job():
                     raise ValueError("The input files changed during analysis. Run analysis again.")
                 record_result(settings, result)
                 settings.status = f'Analysis ready. {len(result["warnings"])} warnings to review.'
-            elif job["kind"] == "interpret":
-                if bpy.context.scene != scene:
-                    raise ValueError("The scene changed during interpretation. Review the sentence again.")
-                _, cue = selected_sentence_cue(scene)
-                if cue != job["cue"]:
-                    raise ValueError("The selected sentence changed during interpretation. Review it again.")
-                target = review_target(scene, job["rig"])
-                publish_motion_review(bpy.context, cue, read_json(job["output"]), target)
             else:
                 settings.status = "Audio analysis is ready"
     except (OSError, ValueError, KeyError, ImportError) as error:
@@ -304,17 +295,11 @@ class ATI_Preferences(bpy.types.AddonPreferences):
     python: StringProperty(name="Python executable", subtype="FILE_PATH")
     models: StringProperty(name="Model folder", subtype="DIR_PATH")
     wheelhouse: StringProperty(name="Offline wheel folder", subtype="DIR_PATH")
-    claude_api_key: StringProperty(
-        name="Claude API Key", subtype="PASSWORD",
-        description="Workspace-scoped Claude API key stored in your local Blender preferences",
-    )
 
     def draw(self, _context):
         self.layout.prop(self, "python")
         self.layout.prop(self, "models")
         self.layout.prop(self, "wheelhouse")
-        self.layout.separator()
-        self.layout.prop(self, "claude_api_key")
 
 
 class ATI_MarkerStyle(bpy.types.PropertyGroup):
@@ -1025,7 +1010,6 @@ class ATI_OT_review_motion(bpy.types.Operator):
     emotion: StringProperty(name="Emotion", maxlen=40, options={"SKIP_SAVE"})
     rig_name: StringProperty(name="Rig", options={"SKIP_SAVE"})
     assign_only: BoolProperty(name="Save Character Only", default=False, options={"SKIP_SAVE"})
-    use_claude: BoolProperty(name="Interpret with Claude", default=False, options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         try:
@@ -1041,14 +1025,8 @@ class ATI_OT_review_motion(bpy.types.Operator):
         layout.prop(self, "character")
         layout.prop(self, "assign_only")
         if not self.assign_only:
-            layout.prop(self, "use_claude")
-            if self.use_claude:
-                layout.label(text="Sends the selected sentence to Claude.", icon="INFO")
-                if not (preferences(context).claude_api_key.strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()):
-                    layout.label(text="Set the Claude API key in RTimeline preferences.", icon="ERROR")
-            else:
-                layout.prop(self, "terms")
-                layout.prop(self, "emotion")
+            layout.prop(self, "terms")
+            layout.prop(self, "emotion")
             layout.prop_search(self, "rig_name", context.scene, "objects")
 
     def execute(self, context):
@@ -1067,18 +1045,12 @@ class ATI_OT_review_motion(bpy.types.Operator):
             target = None
             if not self.assign_only:
                 terms = [term.strip() for term in self.terms.split(",") if term.strip()]
-                if not terms and not self.use_claude:
-                    raise ValueError("Enter motion terms, use Claude, or choose Save Character Only.")
+                if not terms:
+                    raise ValueError("Enter motion terms or choose Save Character Only.")
                 motion_bridge(context)
                 target = scene.objects.get(self.rig_name) if self.rig_name else None
                 if self.rig_name and (target is None or target.type != "ARMATURE"):
                     raise ValueError("Choose an armature in this scene.")
-                if self.use_claude and (JOB or not bpy.app.online_access):
-                    raise ValueError("Finish the current ATI task and enable Blender online access to use Claude.")
-                if self.use_claude:
-                    key = preferences(context).claude_api_key.strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()
-                    if not key:
-                        raise ValueError("Add your Claude API key under Preferences > Add-ons > RTimeline.")
                 intent = dict(schema_version=1, disposition="search", action=None, motion_terms=terms,
                               emotion=self.emotion.strip().casefold() or None)
             project.update(character_revision=revision, characters={**characters, cue["sentence_id"]: assignment})
@@ -1086,14 +1058,6 @@ class ATI_OT_review_motion(bpy.types.Operator):
             MOTION_REVIEWS.pop(scene.as_pointer(), None)
             if self.assign_only:
                 self.report({"INFO"}, "Character saved. Preview markers to review the label.")
-            elif self.use_claude:
-                root = runtime_root()
-                start_job(scene.ati, [str(worker_python(root)), str(WORKER), "interpret"], "interpret",
-                          dict(sentence=cue["original_sentence"],
-                               model=os.environ.get("RTIMELINE_CLAUDE_MODEL") or DEFAULT_MODEL,
-                               cache=str(root / "motion_intent")),
-                          environment=dict(os.environ, ANTHROPIC_API_KEY=key))
-                JOB.update(cue=cue, rig=(target.name, target.as_pointer()) if target else None)
             else:
                 publish_motion_review(context, cue, intent, target)
         except (ValueError, OSError, KeyError, ImportError) as error:

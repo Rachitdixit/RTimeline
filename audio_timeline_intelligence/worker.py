@@ -272,9 +272,6 @@ def main():
     run = commands.add_parser("analyze")
     run.add_argument("request", type=Path)
     run.add_argument("output", type=Path)
-    intent = commands.add_parser("interpret")
-    intent.add_argument("request", type=Path)
-    intent.add_argument("output", type=Path)
     args = cli.parse_args()
     try:
         if args.action == "setup":
@@ -288,11 +285,6 @@ def main():
             assert session.run(None, {session.get_inputs()[0].name: np.zeros((1, 16000), dtype=np.float32)})[0].shape[-1] == 32
             subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-version"], check=True,
                            stdout=subprocess.DEVNULL)
-        elif args.action == "interpret":
-            from animation_intent import interpret
-
-            request = json.loads(args.request.read_text(encoding="utf-8"))
-            write_json(args.output, interpret(request["sentence"], request["model"], Path(request["cache"])))
         else:
             run_analysis(args.request, args.output)
     except Exception as error:
