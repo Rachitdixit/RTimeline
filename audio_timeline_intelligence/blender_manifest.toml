@@ -18,7 +18,7 @@ wheels = [
 
 [permissions]
 files = "Read narration and DOCX inputs and save analysis"
-network = "Download the speech model and audio runtime during setup"
+network = "Download the speech model and audio runtime, and send a selected sentence to Claude on request"
 
 [build]
-paths = ["__init__.py", "parser.py", "blender_ui.py", "timeline.py", "alignment.py", "script_text.py", "worker.py", "worker-requirements.txt", "README.md", "wheels/"]
+paths = ["__init__.py", "parser.py", "blender_ui.py", "timeline.py", "alignment.py", "animation_intent.py", "script_text.py", "worker.py", "worker-requirements.txt", "README.md", "wheels/"]

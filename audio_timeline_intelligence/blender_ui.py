@@ -19,6 +19,7 @@ from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorPro
 
 from .timeline import (CATEGORIES, analysis_revision, apply_corrections, frame_at,
                        marker_plan, source_sentence, validate_timing)
+from .animation_intent import DEFAULT_MODEL
 from .script_text import script_issues, script_issue_report
 from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
@@ -26,6 +27,7 @@ from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
 WORKER = Path(__file__).with_name("worker.py")
 UI_REVISION = 15
 JOB = None
+MOTION_REVIEWS = {}
 DEFAULTS = {
     "scene": ("{id} - {text}", (0.25, 0.55, 1.0)),
     "sentence": ("{text}", (0.25, 0.8, 0.45)),
@@ -173,7 +175,7 @@ def start_job(settings, command, kind, request=None):
             command.extend([str(source), str(output)])
         with log.open("wb") as stream:
             flags = subprocess.CREATE_NO_WINDOW
-            if request is not None and request["mode"] == "ARTIST":
+            if request is not None and request.get("mode") == "ARTIST":
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
             process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
                                        creationflags=flags)
@@ -264,9 +266,17 @@ def poll_job():
                     raise ValueError("The input files changed during analysis. Run analysis again.")
                 record_result(settings, result)
                 settings.status = f'Analysis ready. {len(result["warnings"])} warnings to review.'
+            elif job["kind"] == "interpret":
+                if bpy.context.scene != scene:
+                    raise ValueError("The scene changed during interpretation. Review the sentence again.")
+                _, cue = selected_sentence_cue(scene)
+                if cue != job["cue"]:
+                    raise ValueError("The selected sentence changed during interpretation. Review it again.")
+                target = review_target(scene, job["rig"])
+                publish_motion_review(bpy.context, cue, read_json(job["output"]), target)
             else:
                 settings.status = "Audio analysis is ready"
-    except (OSError, ValueError, KeyError) as error:
+    except (OSError, ValueError, KeyError, ImportError) as error:
         if settings:
             settings.status = f"ATI could not finish the task: {error}"
     job["directory"].cleanup()
@@ -285,6 +295,7 @@ def cancel_job():
 @persistent
 def cancel_before_load(_):
     cancel_job()
+    MOTION_REVIEWS.clear()
 
 
 class ATI_Preferences(bpy.types.AddonPreferences):
@@ -964,6 +975,39 @@ def selected_sentence_cue(scene):
                                      locked=bool(record.get("locked"))))
 
 
+def motion_bridge(context):
+    package = next((addon.module for addon in context.preferences.addons
+                    if addon.module.rsplit(".", 1)[-1] == "rctrl"), None)
+    module = import_module(f"{package}.mocap") if package else None
+    if module is None or not hasattr(module, "place_sentence_clip"):
+        raise ValueError("Enable the matching RCTRL integration branch and load its motion library.")
+    return module
+
+
+def review_target(scene, rig):
+    if rig is None:
+        return None
+    name, pointer = rig
+    target = scene.objects.get(name)
+    if target is None or target.as_pointer() != pointer:
+        raise ValueError("The reviewed rig changed. Review candidates again.")
+    return target
+
+
+def publish_motion_review(context, cue, intent, target):
+    scene = context.scene
+    result = motion_bridge(context).rank_motion_candidates(context, cue=cue, intent=intent, target=target)
+    rig = (target.name, target.as_pointer()) if target else None
+    MOTION_REVIEWS[scene.as_pointer()] = dict(cue=cue, intent=intent, rig=rig, candidates=result["candidates"])
+    if result["candidates"]:
+        scene.ati.status = f'{len(result["candidates"])} motion candidates ready for review.'
+    else:
+        scene.ati.status = f'Motion review: {result["status"].replace("_", " ")}.'
+    if context.screen:
+        for area in context.screen.areas:
+            area.tag_redraw()
+
+
 class ATI_OT_review_motion(bpy.types.Operator):
     bl_idname = "ati.review_motion"
     bl_label = "Review Sentence Motions"
@@ -975,6 +1019,7 @@ class ATI_OT_review_motion(bpy.types.Operator):
     emotion: StringProperty(name="Emotion", maxlen=40, options={"SKIP_SAVE"})
     rig_name: StringProperty(name="Rig", options={"SKIP_SAVE"})
     assign_only: BoolProperty(name="Save Character Only", default=False, options={"SKIP_SAVE"})
+    use_claude: BoolProperty(name="Interpret with Claude", default=False, options={"SKIP_SAVE"})
 
     def invoke(self, context, event):
         try:
@@ -990,8 +1035,12 @@ class ATI_OT_review_motion(bpy.types.Operator):
         layout.prop(self, "character")
         layout.prop(self, "assign_only")
         if not self.assign_only:
-            layout.prop(self, "terms")
-            layout.prop(self, "emotion")
+            layout.prop(self, "use_claude")
+            if self.use_claude:
+                layout.label(text="Sends the selected sentence to Claude.", icon="INFO")
+            else:
+                layout.prop(self, "terms")
+                layout.prop(self, "emotion")
             layout.prop_search(self, "rig_name", context.scene, "objects")
 
     def execute(self, context):
@@ -1006,39 +1055,71 @@ class ATI_OT_review_motion(bpy.types.Operator):
             known = next((row for row in characters.values() if row["name"].casefold() == character.casefold()), None)
             assignment = known or dict(id=uuid4().hex, name=character)
             cue["character_id"] = assignment["id"]
-            result = None
+            scene = context.scene
+            target = None
             if not self.assign_only:
                 terms = [term.strip() for term in self.terms.split(",") if term.strip()]
-                if not terms:
-                    raise ValueError("Enter motion terms or choose Save Character Only.")
-                if not hasattr(context.scene, "rctrl_mocap"):
-                    raise ValueError("Enable the RCTRL integration branch and load its motion library.")
-                package = next((addon.module for addon in context.preferences.addons
-                                if addon.module.rsplit(".", 1)[-1] == "rctrl"), None)
-                query = getattr(import_module(f"{package}.mocap"), "rank_motion_candidates", None) if package else None
-                if query is None:
-                    raise ValueError("Install the matching RCTRL integration branch.")
-                target = context.scene.objects.get(self.rig_name) if self.rig_name else None
-                if self.rig_name and target is None:
-                    raise ValueError("The chosen rig is no longer in this scene.")
+                if not terms and not self.use_claude:
+                    raise ValueError("Enter motion terms, use Claude, or choose Save Character Only.")
+                motion_bridge(context)
+                target = scene.objects.get(self.rig_name) if self.rig_name else None
+                if self.rig_name and (target is None or target.type != "ARMATURE"):
+                    raise ValueError("Choose an armature in this scene.")
+                if self.use_claude and (JOB or not bpy.app.online_access):
+                    raise ValueError("Finish the current ATI task and enable Blender online access to use Claude.")
                 intent = dict(schema_version=1, disposition="search", action=None, motion_terms=terms,
                               emotion=self.emotion.strip().casefold() or None)
-                result = query(context, cue=cue, intent=intent, target=target)
             project.update(character_revision=revision, characters={**characters, cue["sentence_id"]: assignment})
-            store_project(context.scene.ati, project)
-            if result and result["status"] == "ok":
-                payload = json.dumps(dict(cue=cue, result=result), ensure_ascii=False, indent=2)
-                review = review_text(context, "RTimeline Motion Review", payload, show_existing=False)
-                if not open_text_window(context, review):
-                    self.report({"INFO"}, f'Open "{review.name}" in the Text Editor to see candidates.')
-            elif result:
-                self.report({"INFO"}, f'Character saved. Motion review: {result["status"].replace("_", " ")}.')
-            else:
+            store_project(scene.ati, project)
+            MOTION_REVIEWS.pop(scene.as_pointer(), None)
+            if self.assign_only:
                 self.report({"INFO"}, "Character saved. Preview markers to review the label.")
+            elif self.use_claude:
+                root = runtime_root()
+                start_job(scene.ati, [str(worker_python(root)), str(WORKER), "interpret"], "interpret",
+                          dict(sentence=cue["original_sentence"],
+                               model=os.environ.get("RTIMELINE_CLAUDE_MODEL") or DEFAULT_MODEL,
+                               cache=str(root / "motion_intent")))
+                JOB.update(cue=cue, rig=(target.name, target.as_pointer()) if target else None)
+            else:
+                publish_motion_review(context, cue, intent, target)
         except (ValueError, OSError, KeyError, ImportError) as error:
             self.report({"ERROR"}, str(error))
             return {"CANCELLED"}
         return {"FINISHED"}
+
+
+class ATI_OT_place_sentence_clip(bpy.types.Operator):
+    bl_idname = "ati.place_sentence_clip"
+    bl_label = "Place Reviewed Motion"
+    bl_options = {"UNDO"}
+
+    motion_id: StringProperty(options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_confirm(self, event)
+
+    def execute(self, context):
+        try:
+            scene = context.scene
+            review = MOTION_REVIEWS.get(scene.as_pointer())
+            if not review:
+                raise ValueError("Review motion candidates for the selected sentence first.")
+            _, cue = selected_sentence_cue(scene)
+            if cue != review["cue"]:
+                raise ValueError("The selected sentence or marker changed. Review candidates again.")
+            target = review_target(scene, review["rig"])
+            candidate = next((row for row in review["candidates"] if row["motion_id"] == self.motion_id), None)
+            if not target or not candidate:
+                raise ValueError("Review the motion with a target rig before placing it.")
+            placed = motion_bridge(context).place_sentence_clip(
+                context, self, cue=cue, intent=review["intent"], candidate=candidate, target=target)
+            self.report({"INFO"}, f'Motion placed at frame {cue["marker"]["frame"]}.' if placed
+                        else "This motion is already placed at the selected sentence.")
+            return {"FINISHED"} if placed else {"CANCELLED"}
+        except (ValueError, OSError, RuntimeError, KeyError, ImportError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
 
 
 class ATI_OT_marker_categories(bpy.types.Operator):
@@ -1333,6 +1414,20 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
         generate.scale_y = 1.25
         generate.operator("ati.generate_markers", text="Generate Markers", icon="MARKER_HLT")
         layout.operator("ati.review_motion")
+        review = MOTION_REVIEWS.get(scene.as_pointer())
+        if review and review["candidates"]:
+            candidates = layout.box()
+            cue = review["cue"]
+            candidates.label(text=f'{cue["sentence_id"]} · Frame {cue["marker"]["frame"]}')
+            candidates.label(text=cue["original_sentence"][:90])
+            if review["rig"]:
+                candidates.label(text=review["rig"][0], icon="ARMATURE_DATA")
+            for candidate in review["candidates"]:
+                row = candidates.row()
+                row.label(text=candidate["name"])
+                action = row.row()
+                action.enabled = candidate["rig_compatibility"]["status"] == "conditional"
+                action.operator("ati.place_sentence_clip", text="Place").motion_id = candidate["motion_id"]
 
         layout.operator("ati.marker_categories", text="Sentence Markers Only").sentences_only = True
         categories = layout.grid_flow(columns=2, align=True)
@@ -1395,7 +1490,8 @@ CLASSES = (
     ATI_OT_cancel, ATI_OT_check_script, ATI_OT_view_analysis, ATI_OT_view_document, ATI_OT_correct_pair,
     ATI_OT_correct_timing, ATI_OT_marker_categories,
     ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers, ATI_OT_remove_all_markers,
-    ATI_OT_lock_markers, ATI_OT_review_motion, ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
+    ATI_OT_lock_markers, ATI_OT_review_motion, ATI_OT_place_sentence_clip,
+    ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
     ATI_PT_markers, ATI_PT_sequencer_audio,
 )
 
@@ -1411,6 +1507,7 @@ def register():
 
 def unregister():
     cancel_job()
+    MOTION_REVIEWS.clear()
     bpy.app.handlers.load_pre.remove(cancel_before_load)
     bpy.app.handlers.save_post.remove(copy_sidecars_after_save)
     bpy.app.handlers.save_pre.remove(resolve_sidecars_before_save)
