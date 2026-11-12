@@ -62,7 +62,7 @@ def interpret(sentence, model, cache):
         pass
     key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     if not key:
-        raise ValueError("Set ANTHROPIC_API_KEY in the environment before launching Blender.")
+        raise ValueError("Add your Claude API key under Preferences > Add-ons > RTimeline.")
     request = Request("https://api.anthropic.com/v1/messages", data=payload, headers={
         "Content-Type": "application/json", "anthropic-version": "2023-06-01", "x-api-key": key,
     })

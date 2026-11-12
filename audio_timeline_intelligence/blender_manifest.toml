@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "audio_timeline_intelligence"
-version = "0.3.8"
+version = "0.3.9"
 name = "RTimeline"
 tagline = "Align narration and generate reviewable timeline markers"
 maintainer = "RTimeline project"

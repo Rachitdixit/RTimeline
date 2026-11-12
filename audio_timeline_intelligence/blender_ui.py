@@ -160,7 +160,7 @@ def request_settings(settings):
                 match_excerpt=settings.match_excerpt)
 
 
-def start_job(settings, command, kind, request=None):
+def start_job(settings, command, kind, request=None, *, environment=None):
     global JOB
     if JOB:
         raise ValueError("An ATI task is already running.")
@@ -178,7 +178,7 @@ def start_job(settings, command, kind, request=None):
             if request is not None and request.get("mode") == "ARTIST":
                 flags |= subprocess.BELOW_NORMAL_PRIORITY_CLASS
             process = subprocess.Popen(command, stdout=stream, stderr=subprocess.STDOUT,
-                                       creationflags=flags)
+                                       creationflags=flags, env=environment)
     except Exception:
         directory.cleanup()
         raise
@@ -304,11 +304,17 @@ class ATI_Preferences(bpy.types.AddonPreferences):
     python: StringProperty(name="Python executable", subtype="FILE_PATH")
     models: StringProperty(name="Model folder", subtype="DIR_PATH")
     wheelhouse: StringProperty(name="Offline wheel folder", subtype="DIR_PATH")
+    claude_api_key: StringProperty(
+        name="Claude API Key", subtype="PASSWORD",
+        description="Workspace-scoped Claude API key stored in your local Blender preferences",
+    )
 
     def draw(self, _context):
         self.layout.prop(self, "python")
         self.layout.prop(self, "models")
         self.layout.prop(self, "wheelhouse")
+        self.layout.separator()
+        self.layout.prop(self, "claude_api_key")
 
 
 class ATI_MarkerStyle(bpy.types.PropertyGroup):
@@ -1038,6 +1044,8 @@ class ATI_OT_review_motion(bpy.types.Operator):
             layout.prop(self, "use_claude")
             if self.use_claude:
                 layout.label(text="Sends the selected sentence to Claude.", icon="INFO")
+                if not (preferences(context).claude_api_key.strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()):
+                    layout.label(text="Set the Claude API key in RTimeline preferences.", icon="ERROR")
             else:
                 layout.prop(self, "terms")
                 layout.prop(self, "emotion")
@@ -1067,6 +1075,10 @@ class ATI_OT_review_motion(bpy.types.Operator):
                     raise ValueError("Choose an armature in this scene.")
                 if self.use_claude and (JOB or not bpy.app.online_access):
                     raise ValueError("Finish the current ATI task and enable Blender online access to use Claude.")
+                if self.use_claude:
+                    key = preferences(context).claude_api_key.strip() or os.environ.get("ANTHROPIC_API_KEY", "").strip()
+                    if not key:
+                        raise ValueError("Add your Claude API key under Preferences > Add-ons > RTimeline.")
                 intent = dict(schema_version=1, disposition="search", action=None, motion_terms=terms,
                               emotion=self.emotion.strip().casefold() or None)
             project.update(character_revision=revision, characters={**characters, cue["sentence_id"]: assignment})
@@ -1079,7 +1091,8 @@ class ATI_OT_review_motion(bpy.types.Operator):
                 start_job(scene.ati, [str(worker_python(root)), str(WORKER), "interpret"], "interpret",
                           dict(sentence=cue["original_sentence"],
                                model=os.environ.get("RTIMELINE_CLAUDE_MODEL") or DEFAULT_MODEL,
-                               cache=str(root / "motion_intent")))
+                               cache=str(root / "motion_intent")),
+                          environment=dict(os.environ, ANTHROPIC_API_KEY=key))
                 JOB.update(cue=cue, rig=(target.name, target.as_pointer()) if target else None)
             else:
                 publish_motion_review(context, cue, intent, target)

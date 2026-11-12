@@ -136,12 +136,15 @@ with tempfile.TemporaryDirectory(prefix="rtimeline-mocap-fixture-") as folder:
 
     library = {"walking": dict(name="Walking", kind="BVH", path=str(source), member=str(source))}
     real_retarget = mocap.retarget_record
+    ui.preferences(context).claude_api_key = "fixture-preferences-key"
     with (patch.object(ui, "runtime_root", return_value=root),
           patch.object(ui, "worker_python", return_value=Path(os.environ["FIXTURE_PYTHON"])),
           patch.object(ui, "checked_analysis", side_effect=lambda settings: (ui.project_data(settings), analysis)),
           patch.object(mocap, "_library", library),
           patch.object(mocap, "retarget_record", side_effect=lambda *_: make_action("Fixture retarget"))):
         assert bpy.ops.ati.review_motion(character="Mara", rig_name=target.name, use_claude=True) == {"FINISHED"}
+        request = ui.read_json(Path(ui.JOB["directory"].name) / "request.json")
+        assert "fixture-preferences-key" not in json.dumps(request)
         deadline = time.monotonic() + 15
         while ui.JOB:
             assert time.monotonic() < deadline, scene.ati.status
