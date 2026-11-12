@@ -141,6 +141,32 @@ class AlignmentTests(unittest.TestCase):
 
 
 class TimelineTests(unittest.TestCase):
+    def test_character_caption_fragments_keep_sentence_provenance(self):
+        from .timeline import analysis_revision, source_sentence
+
+        text = "The café was completely empty until a friendly visitor walked through the front door."
+        words = [dict(id=f"W{i}", start_time=i / 10, end_time=(i + 1) / 10)
+                 for i, _ in enumerate(text.split())]
+        sentence = dict(id="S001", text=text, start_time=0, end_time=words[-1]["end_time"],
+                        word_ids=[word["id"] for word in words])
+        data = dict(words=words, sentences=[sentence], audio_sha256="audio")
+        revision = analysis_revision(data)
+        options = dict(enabled=True, template="{text}", prefix="", ends=False, color=[1, 0, 0],
+                       characters={"S001": "Éléonore"})
+        plan = marker_plan(data, {"sentence": options}, "project", lambda time: round(time * 100),
+                           0.35, True, revision=revision)
+        self.assertGreater(len(plan), 1)
+        self.assertEqual(" ".join(row["name"].split(" | ", 1)[1] for row in plan), text)
+        for row in plan:
+            self.assertTrue(row["name"].startswith("Éléonore | "))
+            self.assertLessEqual(len(row["name"].encode("utf-8")), 63)
+            self.assertEqual(row["analysis_revision"], revision)
+            self.assertIs(source_sentence(data, row["source_id"]), sentence)
+            self.assertEqual(row["frame"], round(row["start_seconds"] * 100))
+        self.assertNotEqual(analysis_revision(dict(data, audio_sha256="new")), revision)
+        with self.assertRaises(ValueError):
+            source_sentence(data, "S001/W999")
+
     def test_long_script_caption_splits_at_aligned_whole_words(self):
         text = "The café was completely empty until a friendly visitor walked through the front door."
         parts = text.split()

@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 from collections import Counter
+from importlib import import_module
 from pathlib import Path
 from textwrap import wrap
 from uuid import UUID, uuid4
@@ -16,7 +17,8 @@ from bpy.app.handlers import persistent
 from bpy.props import (BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty,
                        IntProperty, PointerProperty, StringProperty)
 
-from .timeline import CATEGORIES, apply_corrections, frame_at, marker_plan, validate_timing
+from .timeline import (CATEGORIES, analysis_revision, apply_corrections, frame_at,
+                       marker_plan, source_sentence, validate_timing)
 from .script_text import script_issues, script_issue_report
 from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
@@ -187,9 +189,12 @@ def start_job(settings, command, kind, request=None):
 
 def record_result(settings, result):
     corrections = {}
+    characters = {}
     try:
         previous = project_data(settings)
         previous_result = previous["analysis"]
+        if previous.get("character_revision") == analysis_revision(result):
+            characters = previous.get("characters", {})
         if (previous_result["docx_sha256"], previous_result["audio_sha256"]) == (
                 result["docx_sha256"], result["audio_sha256"]) and previous_result.get("excerpt") == result.get("excerpt"):
             corrections = previous["corrections"]
@@ -199,7 +204,8 @@ def record_result(settings, result):
         pass
     store_project(settings, dict(schema_version=1, project_id=project_id(settings),
                                  audio=settings.audio, docx=settings.docx,
-                                 analysis=result, corrections=corrections))
+                                 analysis=result, corrections=corrections,
+                                 character_revision=analysis_revision(result), characters=characters))
 
 
 def migrate_script_corrections(previous, result, corrections):
@@ -837,8 +843,11 @@ def marker_edited(marker, record):
 
 def current_plan(scene):
     settings = scene.ati
-    _, result = checked_analysis(settings)
+    project, result = checked_analysis(settings)
+    revision = analysis_revision(project["analysis"])
     options = style_options(settings)
+    characters = project.get("characters", {}) if project.get("character_revision") == revision else {}
+    options["sentence"]["characters"] = {key: value["name"] for key, value in characters.items()}
     if not any(option["enabled"] for option in options.values()):
         raise ValueError("Select at least one marker category.")
 
@@ -857,12 +866,25 @@ def current_plan(scene):
         return frame_at(time, origin, scene.render.fps, scene.render.fps_base, offset, settings.timeline_offset)
 
     plan = marker_plan(result, options, project_id(settings), to_frame, settings.marker_pause,
-                       settings.include_uncertain, settings.script_pause)
+                       settings.include_uncertain, settings.script_pause, revision)
     if strip is not None:
         plan = [row for row in plan if strip.frame_final_start <= row["frame"] < strip.frame_final_end]
     if not plan:
         raise ValueError("No reviewed timings match these marker settings.")
     records = ledger(scene)
+    planned_keys = {row["id"] for row in plan}
+    protected = set()
+    for key, record in records.items():
+        if record.get("category") != "sentence":
+            continue
+        base = record["source_id"].partition("/")[0]
+        if base not in characters:
+            continue
+        matches = marker_matches(scene, record)
+        if (key not in planned_keys or not settings.update_existing or record.get("locked") or len(matches) != 1
+                or sum(marker.name == record["name"] for marker in scene.timeline_markers) > 1
+                or marker_edited(matches[0], record)):
+            protected.add(base)
     counts = Counter((row["name"], row["frame"]) for row in plan)
     occupied = {(marker.name, marker.frame) for marker in scene.timeline_markers}
     actions = []
@@ -891,6 +913,8 @@ def current_plan(scene):
         if action in {"Create", "Update"} and (counts[target] > 1 or
                 target in occupied and (marker is None or target != (marker.name, marker.frame))):
             action = "Conflict"
+        if action in {"Create", "Update"} and row.get("sentence_id") in protected:
+            action = "Protected sentence layout"
         actions.append((row, action, marker))
     return actions
 
@@ -900,6 +924,121 @@ def preview_snapshot(actions):
         dict(row=row, action=action, current=[marker.name, marker.frame] if marker else None)
         for row, action, marker in actions
     ], ensure_ascii=False)
+
+
+def selected_sentence_cue(scene):
+    selected = [marker for marker in scene.timeline_markers if marker.select]
+    if len(selected) != 1:
+        raise ValueError("Select exactly one generated sentence start marker.")
+    marker = selected[0]
+    records = []
+    for key, record in ledger(scene).items():
+        if record.get("category") != "sentence":
+            continue
+        if key != f'sentence/{record["source_id"]}/start' or "/" in record["source_id"]:
+            continue
+        matches = marker_matches(scene, record)
+        if marker in matches:
+            if len(matches) != 1 or sum(item.name == marker.name for item in scene.timeline_markers) != 1:
+                raise ValueError("This marker has an ambiguous ledger match.")
+            records.append((key, record))
+    if len(records) != 1:
+        raise ValueError("Select a uniquely matched primary sentence start marker.")
+    key, record = records[0]
+    project, analysis = checked_analysis(scene.ati)
+    revision = analysis_revision(project["analysis"])
+    if record.get("analysis_revision") != revision:
+        raise ValueError("Preview and regenerate this marker against the current analysis before using it.")
+    sentence = source_sentence(analysis, record["source_id"])
+    start, end = sentence["start_time"], sentence["end_time"]
+    if (sentence.get("status") == "needs_review" or start is None or end is None
+            or not math.isfinite(start) or not math.isfinite(end) or end < start):
+        raise ValueError("Review the sentence timing before looking up motions.")
+    characters = project.get("characters", {}) if project.get("character_revision") == revision else {}
+    character = characters.get(sentence["id"], {})
+    return project, dict(schema_version=1, project_id=project["project_id"], analysis_revision=revision,
+                         sentence_id=sentence["id"], character_id=character.get("id"),
+                         original_sentence=sentence["text"], start_seconds=start, end_seconds=end,
+                         marker=dict(id=key, token=record["token"], boundary="start", frame=marker.frame,
+                                     generated_frame=record["frame"], ownership="ledger_match",
+                                     locked=bool(record.get("locked"))))
+
+
+class ATI_OT_review_motion(bpy.types.Operator):
+    bl_idname = "ati.review_motion"
+    bl_label = "Review Sentence Motions"
+    bl_description = "Assign a character or search the loaded RCTRL library for the selected sentence"
+
+    character: StringProperty(name="Character", maxlen=32, options={"SKIP_SAVE"})
+    terms: StringProperty(name="Motion Terms", description="Separate search terms with commas",
+                          maxlen=240, options={"SKIP_SAVE"})
+    emotion: StringProperty(name="Emotion", maxlen=40, options={"SKIP_SAVE"})
+    rig_name: StringProperty(name="Rig", options={"SKIP_SAVE"})
+    assign_only: BoolProperty(name="Save Character Only", default=False, options={"SKIP_SAVE"})
+
+    def invoke(self, context, event):
+        try:
+            project, cue = selected_sentence_cue(context.scene)
+            self.character = project.get("characters", {}).get(cue["sentence_id"], {}).get("name", "")
+        except (ValueError, OSError, KeyError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return context.window_manager.invoke_props_dialog(self)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "character")
+        layout.prop(self, "assign_only")
+        if not self.assign_only:
+            layout.prop(self, "terms")
+            layout.prop(self, "emotion")
+            layout.prop_search(self, "rig_name", context.scene, "objects")
+
+    def execute(self, context):
+        try:
+            project, cue = selected_sentence_cue(context.scene)
+            character = self.character.strip()
+            if (not character or "|" in character or any(not ch.isprintable() for ch in character)
+                    or len(character.encode("utf-8")) > 32):
+                raise ValueError("Use a character name of up to 32 UTF-8 bytes without a pipe.")
+            revision = cue["analysis_revision"]
+            characters = project.get("characters", {}) if project.get("character_revision") == revision else {}
+            known = next((row for row in characters.values() if row["name"].casefold() == character.casefold()), None)
+            assignment = known or dict(id=uuid4().hex, name=character)
+            cue["character_id"] = assignment["id"]
+            result = None
+            if not self.assign_only:
+                terms = [term.strip() for term in self.terms.split(",") if term.strip()]
+                if not terms:
+                    raise ValueError("Enter motion terms or choose Save Character Only.")
+                if not hasattr(context.scene, "rctrl_mocap"):
+                    raise ValueError("Enable the RCTRL integration branch and load its motion library.")
+                package = next((addon.module for addon in context.preferences.addons
+                                if addon.module.rsplit(".", 1)[-1] == "rctrl"), None)
+                query = getattr(import_module(f"{package}.mocap"), "rank_motion_candidates", None) if package else None
+                if query is None:
+                    raise ValueError("Install the matching RCTRL integration branch.")
+                target = context.scene.objects.get(self.rig_name) if self.rig_name else None
+                if self.rig_name and target is None:
+                    raise ValueError("The chosen rig is no longer in this scene.")
+                intent = dict(schema_version=1, disposition="search", action=None, motion_terms=terms,
+                              emotion=self.emotion.strip().casefold() or None)
+                result = query(context, cue=cue, intent=intent, target=target)
+            project.update(character_revision=revision, characters={**characters, cue["sentence_id"]: assignment})
+            store_project(context.scene.ati, project)
+            if result and result["status"] == "ok":
+                payload = json.dumps(dict(cue=cue, result=result), ensure_ascii=False, indent=2)
+                review = review_text(context, "RTimeline Motion Review", payload, show_existing=False)
+                if not open_text_window(context, review):
+                    self.report({"INFO"}, f'Open "{review.name}" in the Text Editor to see candidates.')
+            elif result:
+                self.report({"INFO"}, f'Character saved. Motion review: {result["status"].replace("_", " ")}.')
+            else:
+                self.report({"INFO"}, "Character saved. Preview markers to review the label.")
+        except (ValueError, OSError, KeyError, ImportError) as error:
+            self.report({"ERROR"}, str(error))
+            return {"CANCELLED"}
+        return {"FINISHED"}
 
 
 class ATI_OT_marker_categories(bpy.types.Operator):
@@ -1193,6 +1332,7 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
         generate.enabled = bool(scene.get("ati_preview"))
         generate.scale_y = 1.25
         generate.operator("ati.generate_markers", text="Generate Markers", icon="MARKER_HLT")
+        layout.operator("ati.review_motion")
 
         layout.operator("ati.marker_categories", text="Sentence Markers Only").sentences_only = True
         categories = layout.grid_flow(columns=2, align=True)
@@ -1255,7 +1395,7 @@ CLASSES = (
     ATI_OT_cancel, ATI_OT_check_script, ATI_OT_view_analysis, ATI_OT_view_document, ATI_OT_correct_pair,
     ATI_OT_correct_timing, ATI_OT_marker_categories,
     ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers, ATI_OT_remove_all_markers,
-    ATI_OT_lock_markers, ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
+    ATI_OT_lock_markers, ATI_OT_review_motion, ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
     ATI_PT_markers, ATI_PT_sequencer_audio,
 )
 

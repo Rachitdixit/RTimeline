@@ -1,6 +1,7 @@
 """Build and reconcile a marker plan without importing Blender."""
 
 import hashlib
+import json
 import math
 import re
 from string import Formatter
@@ -11,6 +12,22 @@ TEMPLATE_FIELDS = {"id", "text", "duration", "boundary"}
 MARKER_NAME_BYTES = 63
 
 
+def analysis_revision(analysis):
+    source = [analysis.get(key) for key in (
+        "docx_sha256", "audio_sha256", "document_signature", "engine_version", "excerpt",
+    )]
+    mapping = [(row["id"], row["text"], row.get("word_ids", [])) for row in analysis["sentences"]]
+    return hashlib.sha256(json.dumps([source, mapping], ensure_ascii=False).encode()).hexdigest()
+
+
+def source_sentence(analysis, source_id):
+    base, separator, first_word = source_id.partition("/")
+    for row in analysis["sentences"]:
+        if row["id"] == base and (not separator or first_word in row.get("word_ids", ())):
+            return row
+    raise ValueError("This marker no longer matches a sentence in the current analysis.")
+
+
 def frame_at(seconds, frame_start, fps, fps_base, audio_offset, timeline_offset):
     return frame_start + round((seconds + audio_offset + timeline_offset) * fps / fps_base)
 
@@ -19,6 +36,10 @@ def format_caption(row, options, boundary):
     template = options["template"]
     text = row.get("title") or row.get("text") or row.get("narration") or row.get("classification", "")
     duration = row.get("duration", row["end_time"] - row["start_time"])
+    character = options.get("characters", {}).get(row["id"].partition("/")[0])
+    if character:
+        suffix = " (End)" if boundary == "end" else ""
+        return f'{character} | {" ".join(text.split())}{suffix}'
     caption = options["prefix"] + template.format(
         id=row["id"], text=" ".join(text.split()), duration=duration, boundary=boundary,
     )
@@ -88,7 +109,7 @@ def script_marker_rows(analysis, minimum_gap, options, include_uncertain):
 
 
 def marker_plan(analysis, categories, project_id, to_frame, minimum_pause, include_uncertain,
-                script_pause=0.2):
+                script_pause=0.2, revision=None):
     plan = []
     for category, options in categories.items():
         if not options["enabled"]:
@@ -124,6 +145,9 @@ def marker_plan(analysis, categories, project_id, to_frame, minimum_pause, inclu
                 plan.append(dict(id=key, category=category, source_id=row["id"], token=token,
                                  name=name, caption=caption, frame=frame, end_frame=to_frame(end),
                                  color=list(options["color"])))
+                if category == "sentence":
+                    plan[-1].update(sentence_id=row["id"].partition("/")[0], boundary=boundary,
+                                    start_seconds=start, end_seconds=end, analysis_revision=revision)
     return sorted(plan, key=lambda row: (row["frame"], row["id"]))
 
 
