@@ -1198,6 +1198,32 @@ class ATI_OT_remove_markers(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class ATI_OT_remove_duplicate_markers(bpy.types.Operator):
+    bl_idname = "ati.remove_duplicate_markers"
+    bl_label = "Remove Duplicate Markers"
+    bl_description = "Keep one marker for each matching name, frame, and camera assignment in this scene"
+    bl_options = {"UNDO"}
+
+    def execute(self, context):
+        scene = context.scene
+        markers = scene.timeline_markers
+        kept = {}
+        removed = 0
+        for marker in list(markers):
+            key = (marker.name, marker.frame, marker.camera)
+            original = kept.get(key)
+            if original is None:
+                kept[key] = marker
+                continue
+            original.select = original.select or marker.select
+            markers.remove(marker)
+            removed += 1
+        if removed and "ati_preview" in scene:
+            del scene["ati_preview"]
+        self.report({"INFO"}, f"Removed {removed} duplicate marker(s).")
+        return {"FINISHED"} if removed else {"CANCELLED"}
+
+
 class ATI_OT_remove_all_markers(bpy.types.Operator):
     bl_idname = "ati.remove_all_markers"
     bl_label = "Remove All Timeline Markers"
@@ -1435,6 +1461,7 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
             row.operator("ati.lock_markers", text="Lock Selected").locked = True
             row.operator("ati.lock_markers", text="Unlock Selected").locked = False
             body.operator("ati.remove_markers")
+            body.operator("ati.remove_duplicate_markers")
             body.operator("ati.remove_all_markers", icon="TRASH")
 
 
@@ -1457,7 +1484,8 @@ CLASSES = (
     ATI_OT_use_sequence_audio, ATI_OT_detect_audio_range,
     ATI_OT_cancel, ATI_OT_check_script, ATI_OT_view_analysis, ATI_OT_view_document, ATI_OT_correct_pair,
     ATI_OT_correct_timing, ATI_OT_marker_categories,
-    ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers, ATI_OT_remove_all_markers,
+    ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers,
+    ATI_OT_remove_duplicate_markers, ATI_OT_remove_all_markers,
     ATI_OT_lock_markers, ATI_OT_review_motion, ATI_OT_place_sentence_clip,
     ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
     ATI_PT_markers, ATI_PT_sequencer_audio,
