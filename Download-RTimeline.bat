@@ -41,7 +41,7 @@ try {
         -not $url.AbsolutePath.StartsWith('/Rachitdixit/RTimeline/releases/download/')) {
         throw 'The release download URL is invalid.'
     }
-    $folder = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'RTimeline Setup'
+    $folder = Join-Path ([IO.Path]::GetTempPath()) 'RTimeline Setup'
     $null = New-Item -ItemType Directory -Path $folder -Force
     $file = Join-Path $folder ([IO.Path]::GetFileName($asset.name))
     $temporary = Join-Path $folder ([guid]::NewGuid().ToString('N') + '.download')
