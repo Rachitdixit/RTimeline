@@ -4,6 +4,12 @@ RTimeline, formerly Audio Timeline Intelligence (ATI), supports Blender 4.5 LTS 
 
 The sidebar follows **Audio & Script → Analysis → Review & Corrections → Timeline Markers**. Expand **Range & Source Settings**, **Settings & Diagnostics**, **Marker Settings**, or **Manage Existing Markers** for optional controls.
 
+## Windows setup bundle
+
+Download the Windows setup ZIP from GitHub Releases, extract it completely, and double-click **Install-RTimeline.bat**. Save your work and close Blender when prompted. Setup chooses the newest installed Blender 4.5 through 5.3, backs up existing preferences and RTimeline files, installs and enables RTimeline, and prepares the bundled audio runtime and verified speech model offline. If Blender is not found, choose blender.exe in the file picker.
+
+When setup finishes, open Blender and choose **RTimeline** in the 3D View sidebar. Setup logs and backups are stored in `%LOCALAPPDATA%\ATI\installer`. The bundle includes audio wheels for Blender Python 3.11 and 3.13 on Windows x64.
+
 ## Set up audio
 
 Click **Set Up / Repair Audio** and confirm the download. ATI uses Blender's Python executable to create a separate environment under `%LOCALAPPDATA%\ATI`, then installs the pinned decoder and analysis packages. It downloads and verifies a 95 MB English speech model. The development environment occupied approximately 207 MB before model files. Blender versions with the same Python version share the runtime and all versions can share the model.
