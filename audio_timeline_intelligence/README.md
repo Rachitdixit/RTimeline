@@ -1,5 +1,7 @@
 # RTimeline
 
+Created by **rachit.blend**. Use **Report a Problem** in the RTimeline sidebar or add-on preferences to open [GitHub Issues](https://github.com/Rachitdixit/RTimeline/issues/new).
+
 RTimeline, formerly Audio Timeline Intelligence (ATI), supports Blender 4.5 LTS through 5.3 on Windows x64. Go to **Edit → Preferences → Get Extensions**, open the top-right menu, and select **Install from Disk**. Choose the extension ZIP. In the 3D Viewport, press **N** and open **RTimeline**.
 
 The sidebar follows **Audio & Script → Analysis → Review & Corrections → Timeline Markers**. Expand **Range & Source Settings**, **Settings & Diagnostics**, **Marker Settings**, or **Manage Existing Markers** for optional controls.

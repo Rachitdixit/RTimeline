@@ -295,6 +295,11 @@ class ATI_Preferences(bpy.types.AddonPreferences):
     wheelhouse: StringProperty(name="Offline wheel folder", subtype="DIR_PATH")
 
     def draw(self, _context):
+        self.layout.label(text="Created by rachit.blend")
+        self.layout.operator("wm.url_open", text="Report a Problem", icon="URL").url = (
+            "https://github.com/Rachitdixit/RTimeline/issues/new"
+        )
+        self.layout.separator()
         self.layout.prop(self, "python")
         self.layout.prop(self, "models")
         self.layout.prop(self, "wheelhouse")
@@ -1279,6 +1284,10 @@ class ATI_PT_document(bpy.types.Panel):
 
     def draw(self, context):
         settings = context.scene.ati
+        self.layout.label(text="Created by rachit.blend")
+        self.layout.operator("wm.url_open", text="Report a Problem", icon="URL").url = (
+            "https://github.com/Rachitdixit/RTimeline/issues/new"
+        )
         if settings.status:
             width = max(18, int(context.region.width / (8 * context.preferences.system.ui_scale)))
             icon = "ERROR" if settings.status.startswith(("Error", "ATI task failed")) else "INFO"
