@@ -22,7 +22,7 @@ from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
 
 WORKER = Path(__file__).with_name("worker.py")
-UI_REVISION = 15
+UI_REVISION = 16
 JOB = None
 DEFAULTS = {
     "scene": ("{id} - {text}", (0.25, 0.55, 1.0)),
@@ -1235,6 +1235,49 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
             body.operator("ati.remove_all_markers", icon="TRASH")
 
 
+REPORT_EMAIL = "devrachitdixit7@gmail.com"
+
+
+def addon_version():
+    try:
+        import tomllib
+        with open(Path(__file__).with_name("blender_manifest.toml"), "rb") as file:
+            return tomllib.load(file).get("version", "")
+    except (OSError, ValueError):
+        return ""
+
+
+class ATI_OT_report_problem(bpy.types.Operator):
+    bl_idname = "ati.report_problem"
+    bl_label = "Report a Problem"
+    bl_description = "Open Gmail with a ready message to rachit.blend"
+
+    def execute(self, context):
+        from urllib.parse import urlencode
+        status = context.scene.ati.status or "-"
+        body = (f"Hi Rachit,\n\nWhat went wrong:\n\n\nSteps to reproduce:\n\n\n"
+                f"---\nRTimeline {addon_version()} | Blender {bpy.app.version_string} | "
+                f"{sys.platform}\nLast status: {status}\n")
+        query = urlencode(dict(view="cm", fs="1", to=REPORT_EMAIL,
+                               su=f"RTimeline {addon_version()} - Problem report", body=body))
+        bpy.ops.wm.url_open(url=f"https://mail.google.com/mail/?{query}")
+        return {"FINISHED"}
+
+
+class ATI_PT_credits(ATI_WorkflowPanel, bpy.types.Panel):
+    bl_label = ""
+    bl_order = 99
+    bl_options = {"HIDE_HEADER"}
+
+    def draw(self, _context):
+        col = self.layout.column(align=True)
+        col.operator("ati.report_problem", icon="HELP")
+        row = col.row()
+        row.alignment = "CENTER"
+        row.enabled = False
+        row.label(text="Made by rachit.blend")
+
+
 class ATI_PT_sequencer_audio(bpy.types.Panel):
     bl_label = "RTimeline"
     bl_space_type = "SEQUENCE_EDITOR"
@@ -1256,7 +1299,7 @@ CLASSES = (
     ATI_OT_correct_timing, ATI_OT_marker_categories,
     ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers, ATI_OT_remove_all_markers,
     ATI_OT_lock_markers, ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
-    ATI_PT_markers, ATI_PT_sequencer_audio,
+    ATI_PT_markers, ATI_OT_report_problem, ATI_PT_credits, ATI_PT_sequencer_audio,
 )
 
 

@@ -18,7 +18,7 @@ if bpy is not None:
     from . import blender_ui, timeline, worker
 
     if (worker.ENGINE_VERSION < 2 or not hasattr(timeline, "MARKER_NAME_BYTES")
-            or getattr(blender_ui, "UI_REVISION", 0) < 15):
+            or getattr(blender_ui, "UI_REVISION", 0) < 16):
         reload(worker)
         reload(timeline)
         reload(blender_ui)
