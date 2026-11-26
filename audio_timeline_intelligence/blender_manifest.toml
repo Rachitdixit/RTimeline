@@ -1,0 +1,24 @@
+schema_version = "1.0.0"
+id = "audio_timeline_intelligence"
+version = "0.4.1"
+name = "RTimeline"
+tagline = "Align narration and generate reviewable timeline markers"
+maintainer = "rachit.blend <devrachitdixit7@gmail.com>"
+type = "add-on"
+blender_version_min = "4.5.0"
+blender_version_max = "5.4.0"
+license = ["SPDX:LicenseRef-Proprietary"]
+platforms = ["windows-x64"]
+wheels = [
+  "./wheels/python_docx-1.2.0-py3-none-any.whl",
+  "./wheels/lxml-6.0.2-cp311-cp311-win_amd64.whl",
+  "./wheels/lxml-6.0.2-cp313-cp313-win_amd64.whl",
+  "./wheels/typing_extensions-4.15.0-py3-none-any.whl",
+]
+
+[permissions]
+files = "Read narration and DOCX inputs and save analysis"
+network = "Download the speech model and audio runtime during setup"
+
+[build]
+paths = ["__init__.py", "parser.py", "blender_ui.py", "timeline.py", "alignment.py", "script_text.py", "worker.py", "worker-requirements.txt", "README.md", "wheels/"]
