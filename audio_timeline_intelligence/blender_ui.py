@@ -22,7 +22,7 @@ from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
 
 WORKER = Path(__file__).with_name("worker.py")
-UI_REVISION = 17
+UI_REVISION = 18
 JOB = None
 DEFAULTS = {
     "scene": ("{id} - {text}", (0.25, 0.55, 1.0)),
@@ -1341,20 +1341,6 @@ class ATI_PT_credits(ATI_WorkflowPanel, bpy.types.Panel):
         row.label(text="Made by rachit.blend")
 
 
-class ATI_PT_sequencer_audio(bpy.types.Panel):
-    bl_label = "RTimeline"
-    bl_space_type = "SEQUENCE_EDITOR"
-    bl_region_type = "UI"
-    bl_category = "RTimeline"
-
-    def draw(self, context):
-        self.layout.operator("ati.detect_audio_range")
-        self.layout.operator("ati.use_sequence_audio")
-        settings = context.scene.ati
-        if settings.sequence_audio_name:
-            self.layout.label(text=settings.sequence_audio_name, icon="SOUND")
-
-
 CLASSES = (
     ATI_Preferences, ATI_MarkerStyle, ATI_Project, ATI_OT_setup_audio, ATI_OT_analyze_audio,
     ATI_OT_use_sequence_audio, ATI_OT_detect_audio_range,
@@ -1362,7 +1348,7 @@ CLASSES = (
     ATI_OT_correct_timing, ATI_OT_marker_categories,
     ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers, ATI_OT_remove_all_markers,
     ATI_OT_lock_markers, ATI_PT_document, ATI_PT_inputs, ATI_PT_script, ATI_PT_analysis, ATI_PT_markers,
-    ATI_PT_review, ATI_OT_report_problem, ATI_PT_credits, ATI_PT_sequencer_audio,
+    ATI_PT_review, ATI_OT_report_problem, ATI_PT_credits,
 )
 
 
