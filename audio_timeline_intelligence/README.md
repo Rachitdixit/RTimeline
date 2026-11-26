@@ -1,5 +1,7 @@
 # RTimeline
 
+Made by **rachit.blend**. Use **Report a Problem** at the bottom of the RTimeline sidebar (or in the add-on preferences) to email devrachitdixit7@gmail.com with a ready message.
+
 RTimeline, formerly Audio Timeline Intelligence (ATI), supports Blender 4.5 LTS through 5.3 on Windows x64. Go to **Edit → Preferences → Get Extensions**, open the top-right menu, and select **Install from Disk**. Choose the extension ZIP. In the 3D Viewport, press **N** and open **RTimeline**.
 
 The sidebar follows **Audio & Script → Analysis → Review & Corrections → Timeline Markers**. Expand **Range & Source Settings**, **Settings & Diagnostics**, **Marker Settings**, or **Manage Existing Markers** for optional controls.
@@ -21,7 +23,7 @@ Choose a different model location in RTimeline's add-on preferences. For offline
 
 ## Match a trimmed recording to the full script
 
-For a separately exported audio clip, keep the full script loaded and enable **Match Trimmed Audio to Full Script** before running **Analyze Narration**. ATI uses an estimate of the spoken words to locate a matching passage, then aligns that passage to the clip. **Create Timing Review** shows the full-script word range. Script markers are limited to the matched passage. Scene and beat markers are available for entries fully covered by the clip.
+For a separately exported audio clip, keep the full script loaded and click **Analyze Narration**. RTimeline automatically checks for a trimmed recording and aligns a confidently matched passage to the clip. **Create Timing Review** shows the full-script word range. Script markers are limited to the matched passage. Scene and beat markers are available for entries fully covered by the clip.
 
 Short, unclear, or repeated passages may need a longer clip or a smaller script excerpt. If you only trimmed a Sequencer strip and still have its full source audio, you can use the regular analysis and let ATI limit markers to the visible strip.
 

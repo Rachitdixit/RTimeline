@@ -97,9 +97,15 @@ assert action_for_missing() == "Create"
 assert bpy.ops.ati.preview_markers() == {"FINISHED"}
 assert bpy.ops.ati.generate_markers() == {"FINISHED"}
 assert len(ui.marker_matches(scene, record)) == 1
-duplicate = scene.timeline_markers.new(record["name"], frame=record["frame"])
+scene.timeline_markers.new(record["name"], frame=record["frame"])
 assert action_for_missing() == "Ambiguous match"
-scene.timeline_markers.remove(duplicate)
+other = scene.timeline_markers.new("Artist note", frame=record["frame"])
+before = ui.ledger(scene)
+assert bpy.ops.ati.remove_duplicate_markers() == {"FINISHED"}
+assert len(ui.marker_matches(scene, record)) == 1
+assert other in list(scene.timeline_markers)
+assert ui.ledger(scene) == before
+scene.timeline_markers.remove(other)
 assert bpy.ops.ati.remove_markers() == {"FINISHED"}
 
 assert bpy.ops.ati.marker_categories(enabled=False) == {"FINISHED"}
