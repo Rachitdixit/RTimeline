@@ -24,7 +24,7 @@ from .worker import (ENGINE_VERSION, MODEL_REVISION, document_signature,
                      fingerprint, worker_python, write_json)
 
 WORKER = Path(__file__).with_name("worker.py")
-UI_REVISION = 15
+UI_REVISION = 18
 JOB = None
 MOTION_REVIEWS = {}
 DEFAULTS = {
@@ -295,10 +295,8 @@ class ATI_Preferences(bpy.types.AddonPreferences):
     wheelhouse: StringProperty(name="Offline wheel folder", subtype="DIR_PATH")
 
     def draw(self, _context):
-        self.layout.label(text="Created by rachit.blend")
-        self.layout.operator("wm.url_open", text="Report a Problem", icon="URL").url = (
-            "https://github.com/Rachitdixit/RTimeline/issues/new"
-        )
+        self.layout.label(text="Made by rachit.blend")
+        self.layout.operator("ati.report_problem", icon="HELP")
         self.layout.separator()
         self.layout.prop(self, "python")
         self.layout.prop(self, "models")
@@ -1276,6 +1274,21 @@ class ATI_OT_lock_markers(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def workflow_steps(context):
+    settings = context.scene.ati
+    return (
+        ("Add Audio", bool(settings.audio)),
+        ("Add Script", bool(settings.document)),
+        ("Analyze", bool(settings.sidecar)),
+        ("Create Markers", context.scene.get("ati_markers", "{}") not in ("", "{}")),
+    )
+
+
+def step_header(panel, context, number):
+    name, done = workflow_steps(context)[number - 1]
+    panel.layout.label(text=f"{number}. {name}", icon="CHECKMARK" if done else "RADIOBUT_OFF")
+
+
 class ATI_PT_document(bpy.types.Panel):
     bl_label = "RTimeline"
     bl_space_type = "VIEW_3D"
@@ -1284,15 +1297,21 @@ class ATI_PT_document(bpy.types.Panel):
 
     def draw(self, context):
         settings = context.scene.ati
-        self.layout.label(text="Created by rachit.blend")
-        self.layout.operator("wm.url_open", text="Report a Problem", icon="URL").url = (
-            "https://github.com/Rachitdixit/RTimeline/issues/new"
-        )
+        layout = self.layout
+        steps = workflow_steps(context)
+        pending = next((index for index, (_, done) in enumerate(steps) if not done), None)
+        box = layout.box()
+        if JOB:
+            box.label(text="Working... please wait", icon="SORTTIME")
+        elif pending is None:
+            box.label(text="All done! Markers are on the timeline.", icon="CHECKMARK")
+        else:
+            box.label(text=f"Next: Step {pending + 1} - {steps[pending][0]}", icon="FORWARD")
         if settings.status:
             width = max(18, int(context.region.width / (8 * context.preferences.system.ui_scale)))
             icon = "ERROR" if settings.status.startswith(("Error", "ATI task failed")) else "INFO"
             for index, line in enumerate(wrap(settings.status, width=width)):
-                self.layout.label(text=line, icon=icon if index == 0 else "BLANK1")
+                box.label(text=line, icon=icon if index == 0 else "BLANK1")
 
 
 class ATI_WorkflowPanel:
@@ -1303,28 +1322,27 @@ class ATI_WorkflowPanel:
 
 
 class ATI_PT_inputs(ATI_WorkflowPanel, bpy.types.Panel):
-    bl_label = "Audio & Script"
+    bl_label = ""
     bl_order = 0
+
+    def draw_header(self, context):
+        step_header(self, context, 1)
 
     def draw(self, context):
         scene = context.scene
         settings = scene.ati
         layout = self.layout
         layout.use_property_split = False
-        layout.prop(settings, "audio", text="Audio")
-        layout.operator("ati.detect_audio_range", text="Detect Audio & Range", icon="SOUND")
+        layout.label(text="Pick the narration audio file:")
+        layout.prop(settings, "audio", text="")
+        row = layout.row()
+        row.scale_y = 1.25
+        row.operator("ati.detect_audio_range", text="Detect Audio & Set Range", icon="SOUND")
         if settings.use_sequence_audio and settings.sequence_audio_name:
             layout.label(text=settings.sequence_audio_name, icon="SEQUENCE")
-        if settings.document:
-            layout.operator("ati.view_document", icon="TEXT")
-            layout.operator("ati.check_script", icon="CHECKMARK")
-        layout.operator("ati.parse_document", text="Import Production DOCX", icon="IMPORT").filepath = (
-            bpy.path.abspath(settings.docx) if settings.docx else ""
-        )
-        layout.operator("ati.parse_document", text="Import Narration-Only DOCX").narration_only = True
 
         header, body = layout.panel("ATI_input_settings", default_closed=True)
-        header.label(text="Range & Source Settings")
+        header.label(text="More Options")
         if body is not None:
             body.operator("ati.use_sequence_audio", text="Use Selected Sound Strip")
             if settings.sequence_audio_name:
@@ -1334,13 +1352,43 @@ class ATI_PT_inputs(ATI_WorkflowPanel, bpy.types.Panel):
             row.prop(scene, "frame_end", text="End")
             body.prop(settings, "audio_offset")
             body.prop(settings, "timeline_offset")
-            body.prop(settings, "docx")
             body.prop(settings, "sidecar")
 
 
-class ATI_PT_analysis(ATI_WorkflowPanel, bpy.types.Panel):
-    bl_label = "Analysis"
+class ATI_PT_script(ATI_WorkflowPanel, bpy.types.Panel):
+    bl_label = ""
     bl_order = 1
+
+    def draw_header(self, context):
+        step_header(self, context, 2)
+
+    def draw(self, context):
+        settings = context.scene.ati
+        layout = self.layout
+        layout.label(text="Import your script (.docx):")
+        row = layout.row()
+        row.scale_y = 1.25
+        row.operator("ati.parse_document", text="Import Production DOCX", icon="IMPORT").filepath = (
+            bpy.path.abspath(settings.docx) if settings.docx else ""
+        )
+        layout.operator("ati.parse_document", text="Narration-Only DOCX").narration_only = True
+        if settings.document:
+            row = layout.row(align=True)
+            row.operator("ati.view_document", text="View", icon="TEXT")
+            row.operator("ati.check_script", text="Check", icon="CHECKMARK")
+
+        header, body = layout.panel("ATI_script_settings", default_closed=True)
+        header.label(text="More Options")
+        if body is not None:
+            body.prop(settings, "docx")
+
+
+class ATI_PT_analysis(ATI_WorkflowPanel, bpy.types.Panel):
+    bl_label = ""
+    bl_order = 2
+
+    def draw_header(self, context):
+        step_header(self, context, 3)
 
     def draw(self, context):
         settings = context.scene.ati
@@ -1352,99 +1400,90 @@ class ATI_PT_analysis(ATI_WorkflowPanel, bpy.types.Panel):
             if ready:
                 action = layout.row()
                 action.enabled = bool(settings.audio and settings.document)
-                action.scale_y = 1.25
-                action.operator("ati.analyze_audio", icon="PLAY")
+                action.scale_y = 1.5
+                action.operator("ati.analyze_audio", text="Analyze Narration", icon="PLAY")
                 if not action.enabled:
-                    layout.label(text="Choose audio and import a script.", icon="INFO")
+                    layout.label(text="Finish Step 1 and Step 2 first.", icon="INFO")
             else:
-                layout.operator("ati.setup_audio", text="Set Up Audio Analysis", icon="PREFERENCES")
-
-        options = layout.column()
-        options.enabled = JOB is None
-        options.row(align=True).prop(settings, "analysis_mode", expand=True)
+                layout.label(text="One-time setup (downloads speech model):", icon="INFO")
+                row = layout.row()
+                row.scale_y = 1.5
+                row.operator("ati.setup_audio", text="Set Up Audio Analysis", icon="PREFERENCES")
 
         header, body = layout.panel("ATI_analysis_settings", default_closed=True)
-        header.label(text="Settings & Diagnostics")
+        header.label(text="More Options")
         if body is not None:
-            tools = body.column()
-            tools.enabled = JOB is None
-            tools.operator("ati.setup_audio")
+            options = body.column()
+            options.enabled = JOB is None
+            options.row(align=True).prop(settings, "analysis_mode", expand=True)
+            options.operator("ati.setup_audio")
             if settings.sidecar:
-                tools.operator("ati.analyze_audio", text="Reanalyze").force = True
-                tools.operator("ati.analyze_audio", text="Refresh Pauses").pauses_only = True
+                options.operator("ati.analyze_audio", text="Reanalyze").force = True
+                options.operator("ati.analyze_audio", text="Refresh Pauses").pauses_only = True
             for prop in ("pause_minimum", "pause_major", "pause_long", "confidence"):
-                tools.prop(settings, prop)
-            for line in settings.diagnostics.splitlines()[-8:]:
-                body.label(text=line[:100])
-
-
-class ATI_PT_review(ATI_WorkflowPanel, bpy.types.Panel):
-    bl_label = "Review & Corrections"
-    bl_order = 2
-    bl_options = {"DEFAULT_CLOSED"}
-
-    def draw(self, context):
-        settings = context.scene.ati
-        layout = self.layout
-        timing = layout.column()
-        timing.enabled = bool(settings.sidecar) and JOB is None
-        timing.operator("ati.view_analysis", text="Create Timing Review", icon="TEXT")
-        row = timing.row(align=True)
-        row.prop(settings, "review_group", text="")
-        row.prop(settings, "review_index")
-        timing.operator("ati.correct_timing")
-        if settings.document:
-            layout.separator()
-            layout.prop(settings, "pair_index")
-            layout.operator("ati.correct_pair")
+                options.prop(settings, prop)
+            if settings.diagnostics:
+                body.label(text="Diagnostics:")
+                for line in settings.diagnostics.splitlines()[-8:]:
+                    body.label(text=line[:100])
 
 
 class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
-    bl_label = "Timeline Markers"
+    bl_label = ""
     bl_order = 3
+
+    def draw_header(self, context):
+        step_header(self, context, 4)
 
     def draw(self, context):
         scene = context.scene
         settings = scene.ati
         layout = self.layout
-        actions = layout.column(align=True)
-        actions.enabled = bool(settings.sidecar) and JOB is None and any(
-            getattr(settings, key).enabled for key in CATEGORIES if key != "beat" or settings.has_beats
-        )
-        actions.operator("ati.preview_markers", icon="PREVIEW_RANGE")
-        generate = actions.row()
-        generate.enabled = bool(scene.get("ati_preview"))
-        generate.scale_y = 1.25
-        generate.operator("ati.generate_markers", text="Generate Markers", icon="MARKER_HLT")
-        layout.operator("ati.review_motion")
-        review = MOTION_REVIEWS.get(scene.as_pointer())
-        if review and review["candidates"]:
-            candidates = layout.box()
-            cue = review["cue"]
-            candidates.label(text=f'{cue["sentence_id"]} · Frame {cue["marker"]["frame"]}')
-            candidates.label(text=cue["original_sentence"][:90])
-            if review["rig"]:
-                candidates.label(text=review["rig"][0], icon="ARMATURE_DATA")
-            for candidate in review["candidates"]:
-                row = candidates.row()
-                row.label(text=candidate["name"])
-                action = row.row()
-                action.enabled = candidate["rig_compatibility"]["status"] == "conditional"
-                action.operator("ati.place_sentence_clip", text="Place").motion_id = candidate["motion_id"]
-
-        layout.operator("ati.marker_categories", text="Sentence Markers Only").sentences_only = True
+        layout.label(text="Choose which markers to add:")
         categories = layout.grid_flow(columns=2, align=True)
         for category in CATEGORIES:
             row = categories.row()
             row.enabled = category != "beat" or settings.has_beats
             row.prop(getattr(settings, category), "enabled", text=category.title())
+        row = layout.row(align=True)
+        row.operator("ati.marker_categories", text="All").enabled = True
+        row.operator("ati.marker_categories", text="None").enabled = False
+        row.operator("ati.marker_categories", text="Sentences Only").sentences_only = True
+
+        actions = layout.column(align=True)
+        actions.enabled = bool(settings.sidecar) and JOB is None and any(
+            getattr(settings, key).enabled for key in CATEGORIES if key != "beat" or settings.has_beats
+        )
+        actions.operator("ati.preview_markers", text="Preview", icon="PREVIEW_RANGE")
+        generate = actions.row()
+        generate.enabled = bool(scene.get("ati_preview"))
+        generate.scale_y = 1.5
+        generate.operator("ati.generate_markers", text="Add Markers to Timeline", icon="MARKER_HLT")
+        if not settings.sidecar:
+            layout.label(text="Finish Step 3 first.", icon="INFO")
+
+        header, body = layout.panel("ATI_motion_review", default_closed=True)
+        header.label(text="Character Motion (optional)")
+        if body is not None:
+            body.operator("ati.review_motion")
+            review = MOTION_REVIEWS.get(scene.as_pointer())
+            if review and review["candidates"]:
+                candidates = body.box()
+                cue = review["cue"]
+                candidates.label(text=f'{cue["sentence_id"]} · Frame {cue["marker"]["frame"]}')
+                candidates.label(text=cue["original_sentence"][:90])
+                if review["rig"]:
+                    candidates.label(text=review["rig"][0], icon="ARMATURE_DATA")
+                for candidate in review["candidates"]:
+                    row = candidates.row()
+                    row.label(text=candidate["name"])
+                    action = row.row()
+                    action.enabled = candidate["rig_compatibility"]["status"] == "conditional"
+                    action.operator("ati.place_sentence_clip", text="Place").motion_id = candidate["motion_id"]
 
         header, body = layout.panel("ATI_marker_settings", default_closed=True)
-        header.label(text="Marker Settings")
+        header.label(text="More Options")
         if body is not None:
-            row = body.row(align=True)
-            row.operator("ati.marker_categories", text="Select All").enabled = True
-            row.operator("ati.marker_categories", text="Deselect All").enabled = False
             if settings.pause.enabled:
                 body.prop(settings, "marker_pause")
             if settings.sentence.enabled:
@@ -1464,7 +1503,7 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
                         box.prop(style, "ends")
 
         header, body = layout.panel("ATI_marker_management", default_closed=True)
-        header.label(text="Manage Existing Markers")
+        header.label(text="Edit / Remove Markers")
         if body is not None:
             row = body.row(align=True)
             row.operator("ati.lock_markers", text="Lock Selected").locked = True
@@ -1474,18 +1513,69 @@ class ATI_PT_markers(ATI_WorkflowPanel, bpy.types.Panel):
             body.operator("ati.remove_all_markers", icon="TRASH")
 
 
-class ATI_PT_sequencer_audio(bpy.types.Panel):
-    bl_label = "RTimeline"
-    bl_space_type = "SEQUENCE_EDITOR"
-    bl_region_type = "UI"
-    bl_category = "RTimeline"
+class ATI_PT_review(ATI_WorkflowPanel, bpy.types.Panel):
+    bl_label = "Optional: Fix Timing"
+    bl_order = 4
+    bl_options = {"DEFAULT_CLOSED"}
 
     def draw(self, context):
-        self.layout.operator("ati.detect_audio_range")
-        self.layout.operator("ati.use_sequence_audio")
         settings = context.scene.ati
-        if settings.sequence_audio_name:
-            self.layout.label(text=settings.sequence_audio_name, icon="SOUND")
+        layout = self.layout
+        layout.label(text="Use if a marker lands in the wrong place.")
+        timing = layout.column()
+        timing.enabled = bool(settings.sidecar) and JOB is None
+        timing.operator("ati.view_analysis", text="Create Timing Review", icon="TEXT")
+        row = timing.row(align=True)
+        row.prop(settings, "review_group", text="")
+        row.prop(settings, "review_index")
+        timing.operator("ati.correct_timing")
+        if settings.document:
+            layout.separator()
+            layout.prop(settings, "pair_index")
+            layout.operator("ati.correct_pair")
+
+
+REPORT_EMAIL = "devrachitdixit7@gmail.com"
+
+
+def addon_version():
+    try:
+        import tomllib
+        with open(Path(__file__).with_name("blender_manifest.toml"), "rb") as file:
+            return tomllib.load(file).get("version", "")
+    except (OSError, ValueError):
+        return ""
+
+
+class ATI_OT_report_problem(bpy.types.Operator):
+    bl_idname = "ati.report_problem"
+    bl_label = "Report a Problem"
+    bl_description = "Open Gmail with a ready message to rachit.blend"
+
+    def execute(self, context):
+        from urllib.parse import urlencode
+        status = context.scene.ati.status or "-"
+        body = (f"Hi Rachit,\n\nWhat went wrong:\n\n\nSteps to reproduce:\n\n\n"
+                f"---\nRTimeline {addon_version()} | Blender {bpy.app.version_string} | "
+                f"{sys.platform}\nLast status: {status}\n")
+        query = urlencode(dict(view="cm", fs="1", to=REPORT_EMAIL,
+                               su=f"RTimeline {addon_version()} - Problem report", body=body))
+        bpy.ops.wm.url_open(url=f"https://mail.google.com/mail/?{query}")
+        return {"FINISHED"}
+
+
+class ATI_PT_credits(ATI_WorkflowPanel, bpy.types.Panel):
+    bl_label = ""
+    bl_order = 99
+    bl_options = {"HIDE_HEADER"}
+
+    def draw(self, _context):
+        col = self.layout.column(align=True)
+        col.operator("ati.report_problem", icon="HELP")
+        row = col.row()
+        row.alignment = "CENTER"
+        row.enabled = False
+        row.label(text="Made by rachit.blend")
 
 
 CLASSES = (
@@ -1496,8 +1586,8 @@ CLASSES = (
     ATI_OT_preview_markers, ATI_OT_generate_markers, ATI_OT_remove_markers,
     ATI_OT_remove_duplicate_markers, ATI_OT_remove_all_markers,
     ATI_OT_lock_markers, ATI_OT_review_motion, ATI_OT_place_sentence_clip,
-    ATI_PT_document, ATI_PT_inputs, ATI_PT_analysis, ATI_PT_review,
-    ATI_PT_markers, ATI_PT_sequencer_audio,
+    ATI_PT_document, ATI_PT_inputs, ATI_PT_script, ATI_PT_analysis, ATI_PT_markers,
+    ATI_PT_review, ATI_OT_report_problem, ATI_PT_credits,
 )
 
 
